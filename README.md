@@ -1,6 +1,10 @@
 # Petal Drift GP
 
-Petal Drift GP 是一款櫻花瓣主題的純 HTML5 Canvas 卡丁車競速遊戲——3 圈、4 台車、道具漂移賽，無任何 build 步驟。
+[![make.fun · best-kart-racer-game-20261222-1600](https://make.fun/badge/best-kart-racer-game-20261222-1600.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![rank](https://make.fun/badge/best-kart-racer-game-20261222-1600/ram10775/petal-drift-gp-v2/rank.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![reward](https://make.fun/badge/best-kart-racer-game-20261222-1600/ram10775/petal-drift-gp-v2/reward.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+
+Petal Drift GP 是一款櫻花瓣主題的純 HTML5 Canvas 卡丁車競速遊戲——3 圈、4 台車、道具漂移賽，無任何 build 步驟。Bounty 頁面：https://make.fun/bounty/best-kart-racer-game-20261222-1600
 
 ## 執行
 
