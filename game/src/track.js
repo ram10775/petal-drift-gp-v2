@@ -1,10 +1,11 @@
-// The circuit: a closed Catmull-Rom spline through hand-placed points, resampled to evenly spaced
-// samples with tangents and curvature. Also paints the whole track once into an offscreen canvas.
+// Petal Drift GP — the circuit. A closed Catmull-Rom spline through hand-placed
+// control points, resampled to even spacing so arc-length (s) maps linearly to
+// samples. Also paints the whole track once into an offscreen canvas.
 import { WORLD, ROAD } from './config.js';
-import { mulberry32 } from './random.js';
+import { makeRng } from './random.js';
 
-// Control points, clockwise: main straight east, right sweeper, top-right, chicane, top straight
-// west, left hairpin, back to the line. Start/finish sits at the first point.
+// Clockwise loop: main straight heading east, sweeper up the right side,
+// top-right bend, chicane, west along the top, hairpin down-left, home.
 const PTS = [
   [620, 1780], [1400, 1830], [2150, 1720],
   [2560, 1450], [2520, 1050],
@@ -13,55 +14,59 @@ const PTS = [
   [430, 720], [380, 1150], [540, 1450],
 ];
 
-const SPACING = 7;
+const SPACING = 7; // world units between samples
 
-function catmull(p0, p1, p2, p3, t) {
+function catmullRom(p0, p1, p2, p3, t) {
   const t2 = t * t, t3 = t2 * t;
-  const f = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-  return [f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])];
+  const mix = (a, b, c, d) =>
+    0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+  return [mix(p0[0], p1[0], p2[0], p3[0]), mix(p0[1], p1[1], p2[1], p3[1])];
 }
 
 export function buildTrack() {
-  const raw = [];
+  const dense = [];
   const n = PTS.length;
   for (let i = 0; i < n; i++) {
     const p0 = PTS[(i - 1 + n) % n], p1 = PTS[i], p2 = PTS[(i + 1) % n], p3 = PTS[(i + 2) % n];
-    const steps = 60;
-    for (let j = 0; j < steps; j++) raw.push(catmull(p0, p1, p2, p3, j / steps));
+    for (let j = 0; j < 60; j++) dense.push(catmullRom(p0, p1, p2, p3, j / 60));
   }
-  // Resample to even spacing.
+  // Walk the dense polyline, emitting a sample every SPACING units.
   const samples = [];
   let carry = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const a = raw[i], b = raw[(i + 1) % raw.length];
+  for (let i = 0; i < dense.length; i++) {
+    const a = dense[i], b = dense[(i + 1) % dense.length];
     const dx = b[0] - a[0], dy = b[1] - a[1];
-    const seg = Math.hypot(dx, dy);
+    const segLen = Math.hypot(dx, dy);
     let t = carry;
-    while (t < seg) {
-      samples.push({ x: a[0] + dx * (t / seg), y: a[1] + dy * (t / seg) });
+    while (t < segLen) {
+      const f = t / segLen;
+      samples.push({ x: a[0] + dx * f, y: a[1] + dy * f });
       t += SPACING;
     }
-    carry = t - seg;
+    carry = t - segLen;
   }
   const m = samples.length;
+  // Unit tangents from central differences.
   for (let i = 0; i < m; i++) {
     const p = samples[(i - 1 + m) % m], q = samples[(i + 1) % m];
     const tx = q.x - p.x, ty = q.y - p.y, tl = Math.hypot(tx, ty) || 1;
-    samples[i].tx = tx / tl; samples[i].ty = ty / tl;
+    samples[i].tx = tx / tl;
+    samples[i].ty = ty / tl;
   }
+  // Signed curvature over a +-2-sample window, used by the AI to brake and drift.
   for (let i = 0; i < m; i++) {
     const a = samples[(i - 2 + m) % m], b = samples[(i + 2) % m];
     const cross = a.tx * b.ty - a.ty * b.tx;
     const dot = a.tx * b.tx + a.ty * b.ty;
     samples[i].curv = Math.atan2(cross, dot) / (4 * SPACING);
   }
-  const L = m * SPACING;
-  return { samples, L, m };
+  return { samples, m, L: m * SPACING };
 }
 
+/** Point at arc-length s (plus optional lateral offset lat), with unit tangent. */
 export function pointAt(track, s, lat = 0) {
-  const { samples, m } = track;
-  s = ((s % track.L) + track.L) % track.L;
+  const { samples, m, L } = track;
+  s = ((s % L) + L) % L;
   const fi = s / SPACING;
   const i = Math.floor(fi) % m, j = (i + 1) % m, t = fi - Math.floor(fi);
   const a = samples[i], b = samples[j];
@@ -71,7 +76,7 @@ export function pointAt(track, s, lat = 0) {
   return { x: x + (-ty / tl) * lat, y: y + (tx / tl) * lat, tx: tx / tl, ty: ty / tl };
 }
 
-/** Nearest sample index to (x,y), searched in a window around lastIdx. Returns {idx, dist, lat, s}. */
+/** Nearest sample to (x,y) searched in a window around lastIdx. Returns arc position and lateral offset. */
 export function project(track, x, y, lastIdx) {
   const { samples, m } = track;
   const win = 40;
@@ -89,7 +94,7 @@ export function project(track, x, y, lastIdx) {
   return { idx: best, dist: Math.sqrt(bestD), lat, s: (best * SPACING + along + track.L) % track.L };
 }
 
-// Sand traps (world coords) and blossom trees (decor), placed clear of the road.
+// Hazards and decor, kept clear of the road surface.
 export const SANDS = [
   { x: 505, y: 1310, r: 95 },
   { x: 1400, y: 545, r: 75 },
@@ -101,22 +106,20 @@ export const TREES = [
   [2200, 2050, 36], [150, 1900, 44], [3080, 1150, 40],
 ];
 
-/** Paint grass, sand, road, curbs, kerbs, start line and trees into a WORLD.w×WORLD.h canvas. */
+/** Paint grass, sand, road, curbs, centre dashes, start line and blossom trees into cv. */
 export function renderTrack(track, cv) {
   const g = cv.getContext('2d');
-  const rng = mulberry32(20261222);
-  const { samples, m, L } = track;
+  const rng = makeRng(20261222);
+  const { samples, m } = track;
 
-  // Grass base with mottling.
   g.fillStyle = '#5aa653';
   g.fillRect(0, 0, WORLD.w, WORLD.h);
   for (let i = 0; i < 2600; i++) {
-    const x = rng() * WORLD.w, y = rng() * WORLD.h, r = 6 + rng() * 26;
+    const x = rng() * WORLD.w, y = rng() * WORLD.h;
     g.fillStyle = rng() < 0.5 ? 'rgba(74,150,70,0.35)' : 'rgba(110,180,95,0.3)';
-    g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    g.beginPath(); g.arc(x, y, 6 + rng() * 26, 0, 7); g.fill();
   }
 
-  // Sand traps.
   for (const s of SANDS) {
     g.fillStyle = '#e8d59a';
     g.beginPath(); g.ellipse(s.x, s.y, s.r * 1.25, s.r, 0.3, 0, 7); g.fill();
@@ -127,17 +130,15 @@ export function renderTrack(track, cv) {
     }
   }
 
-  const path = new Path2D();
-  path.moveTo(samples[0].x, samples[0].y);
-  for (let i = 1; i < m; i++) path.lineTo(samples[i].x, samples[i].y);
-  path.closePath();
+  const road = new Path2D();
+  road.moveTo(samples[0].x, samples[0].y);
+  for (let i = 1; i < m; i++) road.lineTo(samples[i].x, samples[i].y);
+  road.closePath();
 
-  // Road: dark asphalt with a lighter racing-line wear band.
   g.lineJoin = 'round'; g.lineCap = 'round';
-  g.strokeStyle = '#3d4148'; g.lineWidth = ROAD.half * 2 + ROAD.edge * 2; g.stroke(path);
-  g.strokeStyle = '#4a4f57'; g.lineWidth = ROAD.half * 2; g.stroke(path);
-  g.strokeStyle = 'rgba(90,96,105,0.5)'; g.lineWidth = ROAD.half * 0.9; g.stroke(path);
-  // Asphalt speckle.
+  g.strokeStyle = '#3d4148'; g.lineWidth = ROAD.half * 2 + ROAD.edge * 2; g.stroke(road);
+  g.strokeStyle = '#4a4f57'; g.lineWidth = ROAD.half * 2; g.stroke(road);
+  g.strokeStyle = 'rgba(90,96,105,0.5)'; g.lineWidth = ROAD.half * 0.9; g.stroke(road);
   for (let i = 0; i < m; i += 3) {
     const p = samples[i];
     for (let k = 0; k < 3; k++) {
@@ -146,7 +147,6 @@ export function renderTrack(track, cv) {
       g.fillRect(p.x - p.ty * lat, p.y + p.tx * lat, 2.4, 2.4);
     }
   }
-  // White edge lines.
   g.strokeStyle = '#e8ecef'; g.lineWidth = 3.5;
   for (const side of [-1, 1]) {
     g.beginPath();
@@ -157,38 +157,34 @@ export function renderTrack(track, cv) {
     }
     g.stroke();
   }
-  // Red/white curbs on bends.
+  // Red/white kerb blocks wherever the spline bends.
   for (let i = 0; i < m; i++) {
     const p = samples[i];
     if (Math.abs(p.curv) < 0.0035) continue;
-    const on = (Math.floor(i / 3) % 2) === 0;
+    const on = Math.floor(i / 3) % 2 === 0;
     g.strokeStyle = on ? '#e23b3b' : '#f2f4f6';
     g.lineWidth = 9;
+    const q = samples[(i + 3) % m];
     for (const side of [-1, 1]) {
       g.beginPath();
       g.moveTo(p.x - p.ty * (ROAD.half + 3) * side, p.y + p.tx * (ROAD.half + 3) * side);
-      const q = samples[(i + 3) % m];
       g.lineTo(q.x - q.ty * (ROAD.half + 3) * side, q.y + q.tx * (ROAD.half + 3) * side);
       g.stroke();
     }
   }
-  // Dashed centre line away from the start.
   g.strokeStyle = 'rgba(240,242,245,0.75)'; g.lineWidth = 3; g.setLineDash([26, 34]);
-  g.stroke(path);
+  g.stroke(road);
   g.setLineDash([]);
 
-  // Start/finish: checkered band across the road at s=0, plus a grid box behind it.
-  const s0 = point0(samples, 0);
-  drawStartLine(g, s0);
+  drawStartLine(g, samples[0]);
 
-  // Blossom trees: trunk + pink canopy blobs.
   for (const [x, y, r] of TREES) {
     g.fillStyle = 'rgba(0,0,0,0.18)';
     g.beginPath(); g.ellipse(x + 6, y + 8, r, r * 0.8, 0, 0, 7); g.fill();
     g.fillStyle = '#7a5230';
     g.fillRect(x - 5, y - 4, 10, 18);
-    const blobs = [[0, -r * 0.5, r], [-r * 0.6, -r * 0.2, r * 0.7], [r * 0.6, -r * 0.2, r * 0.7], [0, -r * 1.1, r * 0.6]];
-    for (const [bx, by, br] of blobs) {
+    const canopy = [[0, -r * 0.5, r], [-r * 0.6, -r * 0.2, r * 0.7], [r * 0.6, -r * 0.2, r * 0.7], [0, -r * 1.1, r * 0.6]];
+    for (const [bx, by, br] of canopy) {
       g.fillStyle = '#f2a7c3';
       g.beginPath(); g.arc(x + bx, y + by, br, 0, 7); g.fill();
       g.fillStyle = 'rgba(255,255,255,0.35)';
@@ -198,21 +194,17 @@ export function renderTrack(track, cv) {
   return cv;
 }
 
-function point0(samples, i) {
-  const p = samples[i];
-  return { x: p.x, y: p.y, tx: p.tx, ty: p.ty };
-}
-
 function drawStartLine(g, p) {
-  const nx = -p.ty, ny = p.tx; // right normal
+  const nx = -p.ty, ny = p.tx;
   const cell = 11, cols = Math.floor((ROAD.half * 2) / cell);
+  const rot = Math.atan2(p.ty, p.tx);
   for (let row = 0; row < 2; row++) {
     for (let c = 0; c < cols; c++) {
       const lat = -ROAD.half + c * cell + cell / 2;
-      const along = row * cell;
-      const x = p.x + nx * lat + p.tx * along, y = p.y + ny * lat + p.ty * along;
+      const x = p.x + nx * lat + p.tx * row * cell;
+      const y = p.y + ny * lat + p.ty * row * cell;
       g.fillStyle = (row + c) % 2 === 0 ? '#f5f7f9' : '#23262b';
-      g.save(); g.translate(x, y); g.rotate(Math.atan2(p.ty, p.tx));
+      g.save(); g.translate(x, y); g.rotate(rot);
       g.fillRect(-cell / 2, -cell / 2, cell, cell);
       g.restore();
     }

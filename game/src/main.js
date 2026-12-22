@@ -1,5 +1,6 @@
-// Petal Drift GP — bootstrap: canvas sizing, fixed-step simulation loop, input, audio, and the
-// ?shot= screenshot mode that renders one deterministic frame.
+// Petal Drift GP — bootstrap. Sizes the canvas for the device pixel ratio, runs the
+// simulation on a fixed 60 Hz timestep with an accumulator, wires input and audio,
+// and handles ?shot=… mode which renders one deterministic frame for screenshots.
 import { STEP } from './config.js';
 import { createWorld } from './world.js';
 import { render } from './render.js';
@@ -30,17 +31,18 @@ if (shot) {
   stageShot(shot, world);
   render(world, g, innerWidth, innerHeight, 3.7);
 } else {
-  const toCount = () => { audio.init(); if (world.screen === 'title') { world.screen = 'count'; world.countdown = 3.6; } };
-  const input = createInput(
-    toCount,
-    () => { world.reset(seed); world.screen = 'count'; world.countdown = 3.6; },
-    () => audio.toggle(),
-  );
+  const beginRace = () => {
+    audio.init();
+    if (world.screen === 'title') { world.screen = 'count'; world.countdown = 3.6; }
+  };
+  const restart = () => { world.reset(seed); world.screen = 'count'; world.countdown = 3.6; };
+  const input = createInput(beginRace, restart, () => audio.toggle());
   let last = performance.now(), acc = 0;
   function frame(now) {
     requestAnimationFrame(frame);
-    let dt = (now - last) / 1000; last = now;
-    if (dt > 0.25) dt = 0.25;
+    let dt = (now - last) / 1000;
+    last = now;
+    if (dt > 0.25) dt = 0.25; // tab was hidden: don't simulate the gap
     acc += dt;
     while (acc >= STEP) {
       const use = input.poll(world.screen);
